@@ -1,0 +1,46 @@
+python = "/home/cc/venv/bin/python"
+
+[[checks]]
+id = "ubuntu"
+stage = "env_setup"
+description = "Ubuntu 22.04 is installed"
+kind = "os_release"
+expect = { prefix = "Ubuntu 22.04" }
+
+[[checks]]
+id = "gpus"
+stage = "env_setup"
+description = "The host has at least 2 GPUs"
+kind = "gpu_count"
+expect = { gte = 2 }
+
+[[checks]]
+id = "nvidia-driver"
+stage = "env_setup"
+description = "The NVIDIA driver is loaded and sees every GPU"
+kind = "nvidia_smi"
+expect = { gpus = 2 }
+
+[[checks]]
+id = "torch"
+stage = "env_setup"
+description = "PyTorch 2.3 or later is installed"
+kind = "pip_package"
+target = "torch"
+expect = { version_gte = "2.3" }
+
+[[checks]]
+id = "torch-sees-gpu"
+stage = "artifact_build"
+description = "PyTorch can see the GPUs"
+kind = "command"
+run = "/home/cc/venv/bin/python -c 'import torch; assert torch.cuda.is_available()'"
+expect = { exit = 0 }
+
+[[checks]]
+id = "kernels-built"
+stage = "artifact_build"
+description = "The attention kernels are built"
+kind = "path"
+path = "~/fastattn/build/libfastattn.so"
+expect = { kind = "file" }

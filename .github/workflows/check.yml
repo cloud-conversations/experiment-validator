@@ -18,5 +18,4 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run mypy
-      - if: hashFiles('tests/**/*.py') != ''
-        run: uv run pytest
+      - run: uv run pytest
