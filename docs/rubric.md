@@ -17,7 +17,7 @@ Write each check as a `[[checks]]` table.
 | Field | Value |
 |---|---|
 | `id` | Unique name shown in the table, such as `fastattn-cloned`. Letters, digits, `-` and `_`. |
-| `stage` | `env_setup` or `artifact_build` |
+| `stage` | `hardware`, `env_setup` or `artifact_build` |
 | `description` | One sentence, such as `PyTorch 2.3 or later is installed` |
 | `kind` | One of the kinds below |
 | `expect` | One comparator and its value, such as `{ gte = 2 }` |

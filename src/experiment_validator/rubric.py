@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-STAGES = ("env_setup", "artifact_build")
+STAGES = ("hardware", "env_setup", "artifact_build")
 
 # Default checks, in table order.
 DEFAULT_KINDS = (
@@ -181,7 +181,7 @@ def _check(index: int, entry: Any) -> Check:
 
     stage = entry.get("stage")
     if stage not in STAGES:
-        raise RubricError(f"{name}: set stage to {' or '.join(STAGES)}")
+        raise RubricError(f"{name}: set stage to {', '.join(STAGES[:-1])} or {STAGES[-1]}")
     description = entry.get("description")
     if not isinstance(description, str) or not description.strip():
         raise RubricError(f"{name}: set description to a short sentence")

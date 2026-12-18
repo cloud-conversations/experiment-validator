@@ -41,10 +41,19 @@ def test_example_rubric_loads() -> None:
             CHECK + GOOD.replace("2.3", "latest"),
             "check 'torch': set expect version_gte to a version",
         ),
+        (
+            CHECK + GOOD.replace("env_setup", "build"),
+            "check 'torch': set stage to hardware, env_setup or artifact_build",
+        ),
     ],
-    ids=["unknown field", "duplicate id", "not a version"],
+    ids=["unknown field", "duplicate id", "not a version", "unknown stage"],
 )
 def test_rejects_bad_rubric(text: str, error: str) -> None:
     with pytest.raises(RubricError) as raised:
         parse_rubric(tomllib.loads(text))
     assert str(raised.value) == error
+
+
+def test_accepts_hardware_stage() -> None:
+    rubric = parse_rubric(tomllib.loads(CHECK + GOOD.replace("env_setup", "hardware")))
+    assert rubric.checks[0].stage == "hardware"
