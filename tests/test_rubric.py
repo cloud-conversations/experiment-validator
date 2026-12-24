@@ -31,7 +31,7 @@ def test_example_rubric_loads() -> None:
         (
             CHECK + GOOD + "version = '2.3'",
             "check 'torch': unknown field 'version'. Use one of "
-            "description, expect, id, kind, stage, target.",
+            "description, expect, id, kind, python, stage, target.",
         ),
         (
             CHECK + GOOD + CHECK + GOOD,
@@ -45,8 +45,20 @@ def test_example_rubric_loads() -> None:
             CHECK + GOOD.replace("env_setup", "build"),
             "check 'torch': set stage to hardware, env_setup or artifact_build",
         ),
+        (
+            CHECK + GOOD.replace('{ version_gte = "2.3" }', '{ any_of = [{ eq = "2.3" }] }'),
+            "check 'torch': set expect any_of to a list of two or more tables, such as "
+            "[{ eq = 1 }, { eq = 2 }]",
+        ),
+        (
+            CHECK + GOOD + 'python = ""',
+            "check 'torch': set python to the path of an interpreter",
+        ),
     ],
-    ids=["unknown field", "duplicate id", "not a version", "unknown stage"],
+    ids=[
+        "unknown field", "duplicate id", "not a version", "unknown stage", "any_of with one value",
+        "empty python",
+    ],
 )
 def test_rejects_bad_rubric(text: str, error: str) -> None:
     with pytest.raises(RubricError) as raised:

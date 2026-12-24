@@ -21,6 +21,6 @@ results = evaluate(rubric, parse_probe_output(stdout), ssh_reachable=True)
 | `parse_probe_output(stdout)` | Returns each fact the script printed, by name |
 | `evaluate(rubric, facts, ssh_reachable)` | Returns a `Result` for each check, default checks first. Pass `ssh_reachable=None` for the local host. |
 
-A `Result` has `check`, `measured` and `passed`. `passed` is `None` for a reported value.
+A `Result` has `check`, `measured`, `passed`, `exit_code` and `timed_out`. `passed` is `None` for a reported value. `exit_code` is only for `command` checks.
 
 To refuse commands, reject any rubric with a `command` check.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 STAGES = ("hardware", "env_setup", "artifact_build")
@@ -23,12 +23,16 @@ DEFAULT_KINDS = (
     "gpu_count",
 )
 
-_INT = frozenset({"eq", "gte"})
+_INT = frozenset({"eq", "gte", "lte", "any_of"})
 _BOOL = frozenset({"eq"})
-_TEXT = frozenset({"eq", "prefix", "contains", "version_eq", "version_gte"})
+_TEXT = frozenset(
+    {"eq", "prefix", "contains", "version_eq", "version_gte", "version_lt", "any_of"}
+)
 
 _PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]*")
 _PIP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_MODULE = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_FRAMEWORK = re.compile(r"torch|tensorflow|jax")
 _NPM_NAME = re.compile(r"(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*")
 _IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*")
 _PORT = re.compile(r"[1-9][0-9]{0,4}")
@@ -48,6 +52,8 @@ class Kind:
     field: str | None = None
     pattern: re.Pattern[str] | None = None
     what: str = ""
+    # Whether a check can name its own Python interpreter.
+    python: bool = False
 
 
 KINDS: dict[str, Kind] = {
@@ -62,8 +68,14 @@ KINDS: dict[str, Kind] = {
     "gpu_model": Kind("text", _TEXT),
     "gpu_count": Kind("int", _INT),
     "package_installed": Kind("bool", _BOOL, "target", _PACKAGE, "a system package name"),
-    "python_version": Kind("text", _TEXT),
-    "pip_package": Kind("text", _TEXT, "target", _PIP_NAME, "a Python package name"),
+    "python_version": Kind("text", _TEXT, python=True),
+    "pip_package": Kind(
+        "text", _TEXT, "target", _PIP_NAME, "a Python package name", python=True,
+    ),
+    "python_import": Kind("bool", _BOOL, "target", _MODULE, "a Python module name", python=True),
+    "framework_gpu": Kind(
+        "int", _INT, "target", _FRAMEWORK, "torch, tensorflow or jax", python=True,
+    ),
     "node_version": Kind("text", _TEXT),
     "npm_package": Kind("text", _TEXT, "target", _NPM_NAME, "an npm package name"),
     "docker_running": Kind("bool", _BOOL),
@@ -71,17 +83,19 @@ KINDS: dict[str, Kind] = {
     "container_running": Kind("bool", _BOOL, "target", _IMAGE, "a container image"),
     "port_listening": Kind("bool", _BOOL, "target", _PORT, "a port number"),
     "git_head": Kind("text", _TEXT, "path", _PATH, "a folder"),
-    "command": Kind("text", _TEXT | {"exit"}, "run", _COMMAND, "a shell command"),
+    "command": Kind("text", _TEXT | {"exit", "gte", "lte"}, "run", _COMMAND, "a shell command"),
     "path": Kind("path", frozenset({"kind"}), "path", _PATH, "a file or folder"),
+    "free_disk_gb": Kind("int", _INT, "path", _PATH, "a file or folder"),
     "env_var": Kind(
-        "text", frozenset({"eq", "prefix", "contains"}), "target", _ENV_NAME,
+        "text", frozenset({"eq", "prefix", "contains", "any_of", "set"}), "target", _ENV_NAME,
         "an environment variable name",
     ),
+    "gpu_mem_gb": Kind("int", _INT),
     "nvidia_smi": Kind("int", frozenset({"gpus"})),
     "rocm_smi": Kind("int", frozenset({"gpus"})),
 }
 
-PATH_KINDS = ("file", "dir", "any")
+PATH_KINDS = ("file", "dir", "mount", "any")
 
 _SETTINGS = frozenset({"python", "dns_host", "timeout_s", "checks"})
 _CHECK_FIELDS = frozenset({"id", "stage", "description", "kind", "expect"})
@@ -99,20 +113,23 @@ class Check:
     kind: str
     # None for a reported check.
     comparator: str | None
+    # For any_of, a tuple of (comparator, value) pairs.
     expected: Any = None
     target: str | None = None
     run: str | None = None
     path: str | None = None
+    # None for the rubric's interpreter.
+    python: str | None = None
 
 
 @dataclass(frozen=True)
 class Rubric:
     checks: tuple[Check, ...] = ()
-    # Python interpreter for python_version and pip_package checks.
+    # Python interpreter for the Python checks that do not name their own.
     python: str = "python3"
     # Hostname for the dns_resolves check.
     dns_host: str = "pypi.org"
-    # Time limit for each command check, in seconds.
+    # Time limit for each check, in seconds.
     timeout_s: int = 60
 
 
@@ -172,6 +189,8 @@ def _check(index: int, entry: Any) -> Check:
         )
 
     allowed = _CHECK_FIELDS | ({kind.field} if kind.field else set())
+    if kind.python:
+        allowed |= {"python"}
     unknown = sorted(set(entry) - allowed)
     if unknown:
         raise RubricError(
@@ -194,6 +213,11 @@ def _check(index: int, entry: Any) -> Check:
         if not isinstance(value, str) or not kind.pattern.fullmatch(value):
             raise RubricError(f"{name}: set {kind.field} to {kind.what}")
         fields[kind.field] = value
+    if "python" in entry:
+        python = entry["python"]
+        if not isinstance(python, str) or not python.strip():
+            raise RubricError(f"{name}: set python to the path of an interpreter")
+        fields["python"] = python
 
     comparator, expected = _expect(name, kind_name, kind, entry.get("expect"))
     return Check(raw_id, stage, description, kind_name, comparator, expected, **fields)
@@ -209,9 +233,18 @@ def _expect(name: str, kind_name: str, kind: Kind, expect: Any) -> tuple[str, An
             f"{name}: {kind_name} has no {comparator} comparator. Use one of {keys}."
         )
 
-    if comparator in ("version_eq", "version_gte"):
+    if comparator == "any_of":
+        if not isinstance(expected, list) or len(expected) < 2:
+            raise RubricError(
+                f"{name}: set expect any_of to a list of two or more tables, such as "
+                "[{ eq = 1 }, { eq = 2 }]"
+            )
+        one = replace(kind, expect=kind.expect - {"any_of", "exit", "set"})
+        return comparator, tuple(_expect(name, f"any_of on {kind_name}", one, e) for e in expected)
+
+    if comparator in ("version_eq", "version_gte", "version_lt"):
         ok, want = isinstance(expected, str) and bool(_VERSION.fullmatch(expected)), "a version"
-    elif comparator == "gte":
+    elif comparator in ("gte", "lte"):
         ok, want = _is_number(expected), "a number"
     elif comparator == "exit":
         ok = _is_int(expected) and 0 <= expected <= 255
@@ -220,7 +253,7 @@ def _expect(name: str, kind_name: str, kind: Kind, expect: Any) -> tuple[str, An
         ok, want = _is_int(expected) and expected >= 0, "a number of GPUs"
     elif comparator == "kind":
         ok, want = expected in PATH_KINDS, " or ".join(repr(k) for k in PATH_KINDS)
-    elif comparator == "eq" and kind.value == "bool":
+    elif comparator == "set" or (comparator == "eq" and kind.value == "bool"):
         ok, want = isinstance(expected, bool), "true or false"
     elif comparator == "eq" and kind.value == "int":
         ok, want = _is_int(expected), "a whole number"
