@@ -90,7 +90,17 @@ def test_gpu_model_matches_whole_words(wanted: str, model: str, passed: bool) ->
     [
         ("command", {"version_gte": "99"}, {"x": "0", "x.output": NVCC}, False),
         ("command", {"version_gte": "1"}, {"x": "1", "x.output": "tool 2.0: failed"}, False),
+        ("command", {"gte": 60}, {"x": "0", "x.output": " 107\n"}, True),
+        ("command", {"lte": 60}, {"x": "0", "x.output": "107"}, False),
+        ("command", {"gte": 60}, {"x": "0", "x.output": "107G"}, False),
+        ("command", {"gte": 60}, {"x": "1", "x.output": "107"}, False),
         ("command", {"eq": "inactive"}, {"x": "3", "x.output": "inactive"}, True),
+        ("python_version", {"version_lt": "3.13"}, {"x": "3.12.3"}, True),
+        ("python_version", {"version_lt": "3.13"}, {"x": "3.13.0"}, False),
+        ("python_version", {"version_lt": "3.13"}, {"x": ""}, False),
+        ("path", {"kind": "mount"}, {"x": "dir"}, False),
+        ("path", {"kind": "dir"}, {"x": "mount"}, True),
+        ("gpu_mem_gb", {"gte": 40}, {}, False),
         ("env_var", {"set": True}, {"x": "true"}, True),
         ("env_var", {"set": True}, {"x": "false"}, False),
     ],
@@ -99,6 +109,14 @@ def test_compares_measured_values(
     kind: str, expect: dict[str, Any], facts: dict[str, str], passed: bool,
 ) -> None:
     assert run_check(kind, expect, facts) is passed
+
+
+@pytest.mark.parametrize(
+    ("model", "passed"), [("[Tesla P100 PCIe 16GB]", True), ("[Tesla K80]", False)],
+)
+def test_any_of_passes_if_one_value_matches(model: str, passed: bool) -> None:
+    expect = {"any_of": (("contains", "P100"), ("contains", "V100"))}
+    assert run_check("gpu_model", expect, {"gpu_model": model}) is passed
 
 
 @pytest.mark.parametrize(

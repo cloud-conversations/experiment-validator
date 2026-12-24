@@ -84,6 +84,51 @@ check_python_version() {
 check_pip_package() {
   fact "$1" "$("$2" -c 'import importlib.metadata as m, sys; print(m.version(sys.argv[1]))' "$3")"
 }
+# Drop the current folder from the import path. A clone in the home folder is not an install.
+check_python_import() {
+  "$2" -c '
+import sys
+sys.path = [p for p in sys.path if p]
+import importlib
+importlib.import_module(sys.argv[1])
+' "$3" >/dev/null && v=true || v=false
+  fact "$1" "$v"
+}
+# Count the GPUs that finish a small calculation.
+check_framework_gpu() {
+  out=$(TF_FORCE_GPU_ALLOW_GROWTH=true XLA_PYTHON_CLIENT_PREALLOCATE=false "$2" -c '
+import sys
+sys.path = [p for p in sys.path if p]
+import os
+name = sys.argv[1]
+if name == "torch":
+    import torch
+    gpus = range(torch.cuda.device_count())
+    def use(i):
+        return (torch.ones(2, device="cuda:%d" % i) + 1).sum().item()
+elif name == "tensorflow":
+    import tensorflow as tf
+    gpus = range(len(tf.config.list_physical_devices("GPU")))
+    def use(i):
+        with tf.device("/GPU:%d" % i):
+            return tf.reduce_sum(tf.ones([2]) + 1).numpy()
+else:
+    import jax
+    gpus = [d for d in jax.devices() if d.platform == "gpu"]
+    def use(d):
+        return (jax.device_put(1.0, d) + 1).block_until_ready()
+count = 0
+for gpu in gpus:
+    try:
+        use(gpu)
+        count += 1
+    except Exception:
+        pass
+print("\ngpus=%d" % count, flush=True)
+os._exit(0)
+' "$3")
+  fact "$1" "$(printf '%s\n' "$out" | sed -n 's/^gpus=//p' | tail -n 1)"
+}
 check_node_version() { v=$(node --version); fact "$1" "${v#v}"; }
 check_npm_package() {
   fact "$1" "$(node -e 'const p = require("path"); console.log(require(p.join(process.argv[1], process.argv[2], "package.json")).version)' "$(npm root -g)" "$2")"
@@ -107,10 +152,33 @@ check_port_listening() {
 check_git_head() { fact "$1" "$(git -C "$2" rev-parse HEAD)"; }
 check_path() {
   if [ -f "$2" ]; then fact "$1" file
-  elif [ -d "$2" ]; then fact "$1" dir
+  elif [ -d "$2" ]; then mountpoint -q "$2" && fact "$1" mount || fact "$1" dir
   elif [ -e "$2" ]; then fact "$1" other
   else fact "$1" missing
   fi
+}
+# Free space for this user in GB, on the filesystem that holds $2 or would hold it.
+check_free_disk_gb() {
+  p=$2
+  while [ ! -e "$p" ]; do
+    # A broken link does not say which filesystem it means.
+    [ ! -L "$p" ] || return
+    p=$(dirname -- "$p")
+    # Stop at a file, or at a folder this user cannot look into.
+    [ ! -e "$p" ] || { [ -d "$p" ] && [ -x "$p" ]; } || return
+  done
+  fact "$1" "$(df --output=avail -B 1 -- "$p" | awk 'NR == 2 && $1 ~ /^[0-9]+$/ {printf "%d", $1 / 1000000000}')"
+}
+# Memory of the smallest GPU in GiB, rounded up. Drivers report a little less than the label.
+check_gpu_mem_gb() {
+  fact "$1" "$({
+    nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits
+    cat /sys/class/drm/card*/device/mem_info_vram_total | awk '{print $1 / 1048576}'
+  } | awk '
+    $1 !~ /^[0-9.]+$/ {bad = 1}
+    {gb = int($1 / 1024); if (gb < $1 / 1024) gb++}
+    NR == 1 || gb < min {min = gb}
+    END {if (NR && !bad) print min}')"
 }
 # Read variables in this shell, which also knows the ones that are not exported.
 check_env_var() { if [ -n "${!2+set}" ]; then fact "$1" "${!2}"; fi; }

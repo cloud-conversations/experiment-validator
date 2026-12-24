@@ -1,6 +1,8 @@
 import os
+import platform
 import shutil
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -25,6 +27,7 @@ else
 fi""",
     "nvidia-smi": """case "$1" in
   -L) printf 'GPU 0: NVIDIA A100 (UUID: GPU-1)\\nGPU 1: NVIDIA A100 (UUID: GPU-2)\\n' ;;
+  --query-gpu=memory.total) printf '40536\\n81559\\n' ;;
   --query-gpu=name) echo 'NVIDIA H100 80GB HBM3' ;;
 esac""",
     "dpkg-query": """if [ "$3" = jq ]; then echo 'install ok installed'
@@ -44,6 +47,8 @@ esac""",
     "ss": 'case "$2" in *:8888) echo "LISTEN 0 4096 0.0.0.0:8888 0.0.0.0:*" ;; esac',
     "git": "echo 1a2b3c4d5e6f",
     "timeout": 'shift 3; exec "$@"',
+    "mountpoint": '[ "$2" = "$HOME/mnt" ]',
+    "df": "printf 'Avail\\n107999999999\\n'",
 }
 
 
@@ -78,6 +83,11 @@ def test_probe_reports_each_fact(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / "fastattn" / "build").mkdir(parents=True)
     (home / "fastattn" / "build" / "libfastattn.so").touch()
+    (home / "mnt").mkdir()
+    (home / "dangling").symlink_to("/nowhere/data")
+    # A clone in the home folder that is not installed.
+    (home / "cloned").mkdir()
+    (home / "cloned" / "__init__.py").touch()
 
     rubric = Rubric(
         (
@@ -101,9 +111,17 @@ def test_probe_reports_each_fact(tmp_path: Path) -> None:
             Check("token", "env_setup", "d", "env_var", "set", True, target="HF_TOKEN"),
             Check("no-token", "env_setup", "d", "env_var", "set", True, target="NOT_SET"),
             check("driver", "nvidia_smi"),
-            check("home-folder", "path", path="$HOME/fastattn"),
+            check("gpu-mem", "gpu_mem_gb"),
+            check("mounted", "path", path="$HOME/mnt"),
             check("home", "path", path="~"),
             check("home-variable", "path", path="$HOME"),
+            check("space", "free_disk_gb", path="~/not/there/yet"),
+            check("space-link", "free_disk_gb", path="~/dangling"),
+            check("space-file", "free_disk_gb", path="~/fastattn/build/libfastattn.so/x"),
+            check("imports", "python_import", target="json.decoder", python=sys.executable),
+            check("clone", "python_import", target="cloned", python=sys.executable),
+            check("other-python", "python_version", python=sys.executable),
+            check("no-torch", "framework_gpu", target="torch", python="/no/python"),
             check("reads-stdin", "command", run="cat"),
             check("multiline", "command", run=f"echo 'a b'\necho {LONG}; exit 3"),
         ),
@@ -141,9 +159,15 @@ def test_probe_reports_each_fact(tmp_path: Path) -> None:
         "driver": "2",
         "token": "true",
         "no-token": "false",
-        "home-folder": "dir",
+        "gpu-mem": "40",
+        "mounted": "mount",
         "home": "dir",
         "home-variable": "dir",
+        "space": "107",
+        "imports": "true",
+        "clone": "false",
+        "other-python": platform.python_version(),
+        "no-torch": "",
         "probe.started": "true",
         "probe.finished": "true",
         "multiline": "3",
@@ -188,6 +212,31 @@ else echo '3b:00.0 3D controller: NVIDIA Corporation Device 2330 (rev a1)'; fi""
     bin_dir = fake_bin(tmp_path, {**FAKES, "lspci": lspci})
     facts = probe(Rubric(), {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)})
     assert facts["gpu_model"] == "NVIDIA H100 80GB HBM3"
+
+
+def test_probe_counts_gpus_that_a_framework_can_use(tmp_path: Path) -> None:
+    # Four GPUs, one of which the build does not support.
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "torch.py").write_text("""
+print("noise")
+class cuda:
+    device_count = staticmethod(lambda: 4)
+class Tensor:
+    def __add__(self, other): return self
+    def sum(self): return self
+    def item(self): return 4.0
+def ones(n, device):
+    if device == "cuda:2":
+        raise RuntimeError("no kernel image is available")
+    return Tensor()
+""")
+    bin_dir = fake_bin(tmp_path, FAKES)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path),
+        "PYTHONPATH": str(tmp_path / "lib"),
+    }
+    rubric = Rubric((check("torch", "framework_gpu", target="torch", python=sys.executable),))
+    assert probe(rubric, env)["torch"] == "3"
 
 
 @pytest.mark.skipif(shutil.which("timeout") is None, reason="needs the timeout command")

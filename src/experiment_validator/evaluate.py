@@ -17,8 +17,9 @@ _VERSIONS = (
     re.compile(r"(?<![0-9]:)(?<![0-9.])([0-9]+(?:\.[0-9]+)+)"),
     re.compile(r"([0-9]+)"),
 )
+_NUMBER = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 # On a command check, these compare a value only if the command worked.
-_NEEDS_SUCCESS = frozenset({"version_eq", "version_gte"})
+_NEEDS_SUCCESS = frozenset({"version_eq", "version_gte", "version_lt", "gte", "lte"})
 
 
 class ComparisonError(Exception):
@@ -61,6 +62,8 @@ def evaluate(rubric: Rubric, facts: dict[str, str], ssh_reachable: bool | None) 
 def _passes(
     kind: str, comparator: str, expected: Any, measured: Any, exit_code: int | None,
 ) -> bool:
+    if comparator == "any_of":
+        return any(_passes(kind, c, value, measured, exit_code) for c, value in expected)
     if kind == "command" and comparator in _NEEDS_SUCCESS and exit_code != 0:
         return False
     if kind == "gpu_model" and comparator == "contains":
@@ -83,16 +86,17 @@ def compare(comparator: str, expected: Any, actual: Any) -> bool:
     if comparator in ("exit", "gpus", "set"):
         return bool(actual == expected)
     if comparator == "kind":
-        return bool(actual != "missing" if expected == "any" else actual == expected)
+        if expected == "any":
+            return bool(actual != "missing")
+        return bool(actual == expected or (expected == "dir" and actual == "mount"))
     if comparator == "eq":
         if isinstance(expected, int | float) and isinstance(actual, int | float):
             return expected == actual
         return str(expected).strip().lower() == str(actual).strip().lower()
     if comparator == "gte":
-        try:
-            return float(actual) >= float(expected)
-        except (TypeError, ValueError) as exc:
-            raise ComparisonError(f"{actual!r} is not a number") from exc
+        return _number(actual) >= float(expected)
+    if comparator == "lte":
+        return _number(actual) <= float(expected)
     if comparator == "prefix":
         return str(actual).strip().lower().startswith(str(expected).strip().lower())
     if comparator == "contains":
@@ -100,6 +104,8 @@ def compare(comparator: str, expected: Any, actual: Any) -> bool:
     if comparator == "version_eq":
         wanted = _version(expected)
         return _version(actual)[: len(wanted)] == wanted
+    if comparator == "version_lt":
+        return not compare("version_gte", expected, actual)
     if comparator == "version_gte":
         wanted, seen = _version(expected), _version(actual)
         width = max(len(wanted), len(seen))
@@ -169,6 +175,12 @@ def _version(value: Any) -> tuple[int, ...]:
     if found is None:
         raise ComparisonError(f"{value!r} is not a version")
     return tuple(int(part) for part in found[0].split("."))
+
+
+def _number(value: Any) -> float:
+    if not _NUMBER.fullmatch(str(value).strip()):
+        raise ComparisonError(f"{value!r} is not a number")
+    return float(value)
 
 
 def _int(raw: str | None) -> int | None:

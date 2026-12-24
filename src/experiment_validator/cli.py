@@ -136,9 +136,9 @@ def _json(results: list[Result]) -> str:
         field = KINDS[check.kind].field
         if field:
             entry[field] = getattr(check, field)
-        entry["expect"] = (
-            {check.comparator: check.expected} if check.comparator is not None else None
-        )
+        if check.python is not None:
+            entry["python"] = check.python
+        entry["expect"] = _expect(check.comparator, check.expected)
         entry["measured"] = r.measured
         if r.exit_code is not None:
             entry["exit_code"] = r.exit_code
@@ -148,6 +148,14 @@ def _json(results: list[Result]) -> str:
         checks.append(entry)
     passed, failed = _counts(results)
     return json.dumps({"results": checks, "passed": passed, "failed": failed}, indent=2)
+
+
+def _expect(comparator: str | None, expected: Any) -> dict[str, Any] | None:
+    if comparator is None:
+        return None
+    if comparator == "any_of":
+        expected = [_expect(*option) for option in expected]
+    return {comparator: expected}
 
 
 def _summary(results: list[Result]) -> str:
@@ -165,13 +173,20 @@ def _status(result: Result) -> str:
 
 def _expected(result: Result) -> str:
     check = result.check
-    value = check.expected
     if check.comparator is None:
         return ""
+    return _expected_value(check.kind, check.comparator, check.expected)
+
+
+def _expected_value(kind: str, comparator: str, value: Any) -> str:
+    if comparator == "any_of":
+        return " or ".join(_expected_value(kind, *option) for option in value)
     if isinstance(value, bool):
-        return _bool_word(check.kind, value)
+        return _bool_word(kind, value)
     return {
         "gte": f">= {value}",
+        "lte": f"<= {value}",
+        "version_lt": f"< {value}",
         "version_gte": f">= {value}",
         "version_eq": f"= {value}",
         "prefix": f"{value}*",
@@ -179,7 +194,7 @@ def _expected(result: Result) -> str:
         "exit": f"exit {value}",
         "gpus": f"{value} GPUs",
         "kind": "exists" if value == "any" else str(value),
-    }.get(check.comparator, str(value))
+    }.get(comparator, str(value))
 
 
 def _measured(result: Result) -> str:

@@ -143,16 +143,18 @@ def test_keeps_results_from_an_unfinished_probe(
     assert err == f"error: {error} Checks it did not reach show as missing.\n"
 
 
-def test_says_why_a_check_failed(
+def test_shows_new_comparators(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     rubric = tmp_path / "rubric.toml"
     head = 'stage = "hardware"\ndescription = "d"\n'
     rubric.write_text(
+        f'[[checks]]\nid = "gpu"\n{head}kind = "gpu_model"\n'
+        'expect = { any_of = [{ contains = "A100" }, { contains = "H100" }] }\n'
         f'[[checks]]\nid = "cuda"\n{head}kind = "command"\nrun = "nvcc --version"\n'
-        'expect = { version_eq = "12" }\n'
-        f'[[checks]]\nid = "slow"\n{head}kind = "nvidia_smi"\n'
-        'expect = { gpus = 1 }\n'
+        'expect = { version_lt = "12" }\n'
+        f'[[checks]]\nid = "slow"\n{head}kind = "framework_gpu"\ntarget = "torch"\n'
+        'python = "~/venv/bin/python"\nexpect = { gte = 1 }\n'
     )
     nvcc = base64.b64encode(b"bash: line 1: nvcc: command not found").decode()
     output = f"{HOST_FACTS}cuda=127\ncuda.output={nvcc}\nslow.timed_out=true\n"
@@ -161,10 +163,12 @@ def test_says_why_a_check_failed(
     args = ["--rubric", str(rubric), "--host", "cc@192.0.2.10"]
     assert main(args) == 1
     rows = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
-    assert "hardware cuda fail = 12 exit 127: bash: line 1: nvcc: command not found" in rows
-    assert "hardware slow fail 1 GPUs timed out" in rows
+    assert any(r.startswith("hardware gpu pass *A100* or *H100* NVIDIA") for r in rows)
+    assert "hardware cuda fail < 12 exit 127: bash: line 1: nvcc: command not found" in rows
+    assert "hardware slow fail >= 1 timed out" in rows
 
     main([*args, "--json"])
     results = {r["id"]: r for r in json.loads(capsys.readouterr().out)["results"]}
+    assert results["gpu"]["expect"] == {"any_of": [{"contains": "A100"}, {"contains": "H100"}]}
     assert results["cuda"]["exit_code"] == 127
-    assert results["slow"]["timed_out"] is True
+    assert (results["slow"]["timed_out"], results["slow"]["python"]) == (True, "~/venv/bin/python")

@@ -7,7 +7,7 @@ import binascii
 import shlex
 from importlib.resources import files
 
-from experiment_validator.rubric import DEFAULT_KINDS, Rubric
+from experiment_validator.rubric import DEFAULT_KINDS, KINDS, Rubric
 
 _SCRIPT = files("experiment_validator").joinpath("probe.sh")
 
@@ -26,8 +26,8 @@ def build_probe_script(rubric: Rubric) -> str:
         if check.kind in DEFAULT_KINDS:
             continue
         args = [shlex.quote(check.id)]
-        if check.kind in ("python_version", "pip_package"):
-            args.append(_shell_path(rubric.python))
+        if KINDS[check.kind].python:
+            args.append(_shell_path(check.python or rubric.python))
         if check.target is not None:
             args.append(shlex.quote(check.target))
         if check.run is not None:
