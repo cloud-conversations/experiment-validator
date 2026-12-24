@@ -1,7 +1,11 @@
 import os
+import shutil
 import subprocess
+import time
 import tomllib
 from pathlib import Path
+
+import pytest
 
 from experiment_validator.probe import build_probe_script, parse_probe_output
 from experiment_validator.rubric import Check, Rubric, parse_rubric
@@ -19,7 +23,10 @@ FAKES = {
 else
   echo '3b:00.0 3D controller: NVIDIA Corporation GA100 [A100 PCIe 40GB] (rev a1)'
 fi""",
-    "nvidia-smi": "printf 'GPU 0: NVIDIA A100 (UUID: GPU-1)\\nGPU 1: NVIDIA A100 (UUID: GPU-2)\\n'",
+    "nvidia-smi": """case "$1" in
+  -L) printf 'GPU 0: NVIDIA A100 (UUID: GPU-1)\\nGPU 1: NVIDIA A100 (UUID: GPU-2)\\n' ;;
+  --query-gpu=name) echo 'NVIDIA H100 80GB HBM3' ;;
+esac""",
     "dpkg-query": """if [ "$3" = jq ]; then echo 'install ok installed'
 else echo 'unknown ok not-installed'; fi""",
     "venv-python": """case "$2" in
@@ -36,7 +43,7 @@ esac""",
 esac""",
     "ss": 'case "$2" in *:8888) echo "LISTEN 0 4096 0.0.0.0:8888 0.0.0.0:*" ;; esac',
     "git": "echo 1a2b3c4d5e6f",
-    "timeout": 'shift; exec "$@"',
+    "timeout": 'shift 3; exec "$@"',
 }
 
 
@@ -91,13 +98,19 @@ def test_probe_reports_each_fact(tmp_path: Path) -> None:
             check("data", "path", path="~/data"),
             check("cuda-home", "env_var", target="CUDA_HOME"),
             check("unset", "env_var", target="NOT_SET"),
+            Check("token", "env_setup", "d", "env_var", "set", True, target="HF_TOKEN"),
+            Check("no-token", "env_setup", "d", "env_var", "set", True, target="NOT_SET"),
             check("driver", "nvidia_smi"),
+            check("home-folder", "path", path="$HOME/fastattn"),
+            check("home", "path", path="~"),
+            check("home-variable", "path", path="$HOME"),
             check("reads-stdin", "command", run="cat"),
             check("multiline", "command", run=f"echo 'a b'\necho {LONG}; exit 3"),
         ),
         python=str(bin_dir / "venv-python"),
     )
     env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home), "CUDA_HOME": "/cuda"}
+    env["HF_TOKEN"] = "hf_12345"
     facts = probe(rubric, env)
     assert facts.pop("os_release")
     assert facts == {
@@ -126,6 +139,13 @@ def test_probe_reports_each_fact(tmp_path: Path) -> None:
         "data": "missing",
         "cuda-home": "/cuda",
         "driver": "2",
+        "token": "true",
+        "no-token": "false",
+        "home-folder": "dir",
+        "home": "dir",
+        "home-variable": "dir",
+        "probe.started": "true",
+        "probe.finished": "true",
         "multiline": "3",
         "multiline.output": f"a b\n{LONG}",
         "reads-stdin": "0",
@@ -160,3 +180,33 @@ done"""
     ))
     facts = probe(rubric, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)})
     assert [facts[k] for k in ("gpu_model", "gpu_count", "amd")] == [MI100, "2", "2"]
+
+
+def test_probe_asks_the_driver_for_an_unknown_gpu_name(tmp_path: Path) -> None:
+    lspci = """if [ "$1" = -n ]; then echo '3b:00.0 0302: 10de:2330 (rev a1)'
+else echo '3b:00.0 3D controller: NVIDIA Corporation Device 2330 (rev a1)'; fi"""
+    bin_dir = fake_bin(tmp_path, {**FAKES, "lspci": lspci})
+    facts = probe(Rubric(), {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)})
+    assert facts["gpu_model"] == "NVIDIA H100 80GB HBM3"
+
+
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="needs the timeout command")
+def test_probe_survives_checks_that_hang(tmp_path: Path) -> None:
+    fakes = {k: v for k, v in FAKES.items() if k != "timeout"} | {"nvidia-smi": "sleep 60"}
+    bin_dir = fake_bin(tmp_path, fakes)
+    rubric = Rubric(
+        (
+            check("hangs", "nvidia_smi"),
+            check("slow", "command", run="echo a; sleep 60"),
+            check("daemon", "command", run="sleep 60 & echo started"),
+            check("exits-255", "command", run="exit 255"),
+        ),
+        timeout_s=1,
+    )
+    start = time.monotonic()
+    facts = probe(rubric, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)})
+    assert time.monotonic() - start < 20
+    assert (facts["hangs.timed_out"], "hangs" in facts) == ("true", False)
+    assert (facts["slow.timed_out"], facts["slow.output"]) == ("true", "a")
+    assert (facts["daemon"], facts["daemon.output"]) == ("0", "started")
+    assert (facts["exits-255"], facts["probe.finished"]) == ("255", "true")

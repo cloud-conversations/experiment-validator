@@ -8,7 +8,17 @@ from typing import Any
 
 from experiment_validator.rubric import DEFAULT_KINDS, KINDS, Check, Rubric
 
-_VERSION = re.compile(r"v?([0-9]+(?:\.[0-9]+)*)")
+_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+_SHELL_ERROR = re.compile(r"(command not found|No such file or directory)\s*$")
+# In order of preference. Java prints its first releases as a whole number.
+_VERSIONS = (
+    re.compile(r"^(?:openjdk|java)(?: version)? \"?([0-9]+(?:\.[0-9]+)*)"),
+    # A dotted number, but not the seconds of a clock time.
+    re.compile(r"(?<![0-9]:)(?<![0-9.])([0-9]+(?:\.[0-9]+)+)"),
+    re.compile(r"([0-9]+)"),
+)
+# On a command check, these compare a value only if the command worked.
+_NEEDS_SUCCESS = frozenset({"version_eq", "version_gte"})
 
 
 class ComparisonError(Exception):
@@ -21,6 +31,10 @@ class Result:
     measured: str | int | bool | None
     # None for a reported check.
     passed: bool | None
+    # The exit code of a command check.
+    exit_code: int | None = None
+    # Whether the check ran out of time.
+    timed_out: bool = False
 
 
 def evaluate(rubric: Rubric, facts: dict[str, str], ssh_reachable: bool | None) -> list[Result]:
@@ -33,20 +47,40 @@ def evaluate(rubric: Rubric, facts: dict[str, str], ssh_reachable: bool | None) 
         if check.kind == "ssh_reachable" and ssh_reachable is None:
             continue
         measured = ssh_reachable if check.kind == "ssh_reachable" else _measured(check, facts)
+        exit_code = _int(facts.get(check.id)) if check.kind == "command" else None
         passed = None if measured is not None else False
         if check.comparator is not None:
-            try:
-                passed = compare(check.comparator, check.expected, measured)
-            except ComparisonError:
-                passed = False
-        results.append(Result(check, measured, passed))
+            passed = _passes(check.kind, check.comparator, check.expected, measured, exit_code)
+        timed_out = f"{_fact_name(check)}.timed_out" in facts
+        if timed_out:
+            passed = False
+        results.append(Result(check, measured, passed, exit_code, timed_out))
     return results
+
+
+def _passes(
+    kind: str, comparator: str, expected: Any, measured: Any, exit_code: int | None,
+) -> bool:
+    if kind == "command" and comparator in _NEEDS_SUCCESS and exit_code != 0:
+        return False
+    if kind == "gpu_model" and comparator == "contains":
+        return measured is not None and _has_words(str(expected), str(measured))
+    try:
+        return compare(comparator, expected, measured)
+    except ComparisonError:
+        return False
+
+
+def _has_words(wanted: str, text: str) -> bool:
+    """Find whole words, so that A100 is not in "GA100GL [A30 PCIe]"."""
+    pattern = rf"(?<![a-z0-9]){re.escape(wanted.strip().lower())}(?![a-z0-9])"
+    return re.search(pattern, text.lower()) is not None
 
 
 def compare(comparator: str, expected: Any, actual: Any) -> bool:
     if actual is None:
         return False
-    if comparator in ("exit", "gpus"):
+    if comparator in ("exit", "gpus", "set"):
         return bool(actual == expected)
     if comparator == "kind":
         return bool(actual != "missing" if expected == "any" else actual == expected)
@@ -100,25 +134,45 @@ def _default_check(kind: str, rubric: Rubric) -> Check:
     return Check(kind, "env_setup", description, kind, None)
 
 
+def _fact_name(check: Check) -> str:
+    return check.kind if check.kind in DEFAULT_KINDS else check.id
+
+
 def _measured(check: Check, facts: dict[str, str]) -> str | int | bool | None:
     if check.kind == "command" and check.comparator != "exit":
         return facts.get(f"{check.id}.output")
-    raw = facts.get(check.kind if check.kind in DEFAULT_KINDS else check.id)
+    raw = facts.get(_fact_name(check))
     if raw is None:
         return None
     value = KINDS[check.kind].value
     if check.kind == "command" or value == "int":
-        try:
-            return int(raw)
-        except ValueError:
-            return None
-    if value == "bool":
+        return _int(raw)
+    if value == "bool" or check.comparator == "set":
         return raw == "true"
     return raw
 
 
+def find_version(text: str) -> tuple[str, str] | None:
+    """The version in the text, and the line it is on."""
+    lines = [_COLOR.sub("", line) for line in text.splitlines()]
+    lines = [line for line in lines if not _SHELL_ERROR.search(line)]
+    for pattern in _VERSIONS:
+        for line in lines:
+            match = pattern.search(line)
+            if match:
+                return match.group(1), line
+    return None
+
+
 def _version(value: Any) -> tuple[int, ...]:
-    match = _VERSION.search(str(value))
-    if match is None:
+    found = find_version(str(value))
+    if found is None:
         raise ComparisonError(f"{value!r} is not a version")
-    return tuple(int(part) for part in match.group(1).split("."))
+    return tuple(int(part) for part in found[0].split("."))
+
+
+def _int(raw: str | None) -> int | None:
+    try:
+        return int(raw) if raw is not None else None
+    except ValueError:
+        return None

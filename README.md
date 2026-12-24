@@ -59,7 +59,7 @@ artifact_build  kernels-built   fail    file           missing
 |---|---|
 | 0 | Every check passed |
 | 1 | A check failed |
-| 2 | The rubric has an error, or the probe ran longer than `--timeout` seconds |
+| 2 | The rubric has an error, or the probe did not finish. The results it reached are still printed. |
 
 Start a rubric from [docs/rubric.toml](docs/rubric.toml). Every setting, kind and comparator is in [docs/rubric.md](docs/rubric.md).
 

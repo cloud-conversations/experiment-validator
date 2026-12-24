@@ -1,4 +1,5 @@
 import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,9 @@ from experiment_validator.cli import main
 
 RUBRIC = Path(__file__).parent.parent / "docs" / "rubric.toml"
 
-HOST_FACTS = """cpu_arch=x86_64
+HOST_FACTS = """probe.started=true
+probe.finished=true
+cpu_arch=x86_64
 cpu_count=64
 mem_gb=251
 disk_gb=480
@@ -112,3 +115,56 @@ def test_fails_when_ssh_cannot_connect(
     assert code == 1
     lines = capsys.readouterr().out.splitlines()
     assert "env_setup  ssh_reachable  fail    reachable  unreachable" in lines
+
+
+STARTED = HOST_FACTS.replace("probe.finished=true\n", "")
+
+
+@pytest.mark.parametrize(
+    ("then", "error"),
+    [
+        ("exit 255", "the probe stopped before it finished."),
+        ("exec sleep 30", "the probe ran longer than 2 seconds. Raise --timeout."),
+    ],
+    ids=["connection drops", "probe hangs"],
+)
+def test_keeps_results_from_an_unfinished_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    then: str, error: str,
+) -> None:
+    facts = STARTED.replace("gpu_count=2\n", "")
+    fake_ssh(tmp_path, monkeypatch, f"cat <<'EOF'\n{facts}EOF\n{then}")
+
+    assert main(["--host", "cc@192.0.2.10", "--timeout", "2"]) == 2
+    out, err = capsys.readouterr()
+    assert "env_setup  ssh_reachable  pass    reachable  reachable" in out
+    assert "env_setup  cpu_count      -                  64" in out
+    assert "env_setup  gpu_count      fail               missing" in out
+    assert err == f"error: {error} Checks it did not reach show as missing.\n"
+
+
+def test_says_why_a_check_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    rubric = tmp_path / "rubric.toml"
+    head = 'stage = "hardware"\ndescription = "d"\n'
+    rubric.write_text(
+        f'[[checks]]\nid = "cuda"\n{head}kind = "command"\nrun = "nvcc --version"\n'
+        'expect = { version_eq = "12" }\n'
+        f'[[checks]]\nid = "slow"\n{head}kind = "nvidia_smi"\n'
+        'expect = { gpus = 1 }\n'
+    )
+    nvcc = base64.b64encode(b"bash: line 1: nvcc: command not found").decode()
+    output = f"{HOST_FACTS}cuda=127\ncuda.output={nvcc}\nslow.timed_out=true\n"
+    fake_ssh(tmp_path, monkeypatch, f"cat <<'EOF'\n{output}EOF")
+
+    args = ["--rubric", str(rubric), "--host", "cc@192.0.2.10"]
+    assert main(args) == 1
+    rows = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "hardware cuda fail = 12 exit 127: bash: line 1: nvcc: command not found" in rows
+    assert "hardware slow fail 1 GPUs timed out" in rows
+
+    main([*args, "--json"])
+    results = {r["id"]: r for r in json.loads(capsys.readouterr().out)["results"]}
+    assert results["cuda"]["exit_code"] == 127
+    assert results["slow"]["timed_out"] is True

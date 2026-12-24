@@ -74,7 +74,7 @@ KINDS: dict[str, Kind] = {
     "command": Kind("text", _TEXT | {"exit"}, "run", _COMMAND, "a shell command"),
     "path": Kind("path", frozenset({"kind"}), "path", _PATH, "a file or folder"),
     "env_var": Kind(
-        "text", frozenset({"eq", "prefix", "contains"}), "target", _ENV_NAME,
+        "text", frozenset({"eq", "prefix", "contains", "set"}), "target", _ENV_NAME,
         "an environment variable name",
     ),
     "nvidia_smi": Kind("int", frozenset({"gpus"})),
@@ -112,7 +112,7 @@ class Rubric:
     python: str = "python3"
     # Hostname for the dns_resolves check.
     dns_host: str = "pypi.org"
-    # Time limit for each command check, in seconds.
+    # Time limit for each check, in seconds.
     timeout_s: int = 60
 
 
@@ -220,7 +220,7 @@ def _expect(name: str, kind_name: str, kind: Kind, expect: Any) -> tuple[str, An
         ok, want = _is_int(expected) and expected >= 0, "a number of GPUs"
     elif comparator == "kind":
         ok, want = expected in PATH_KINDS, " or ".join(repr(k) for k in PATH_KINDS)
-    elif comparator == "eq" and kind.value == "bool":
+    elif comparator == "set" or (comparator == "eq" and kind.value == "bool"):
         ok, want = isinstance(expected, bool), "true or false"
     elif comparator == "eq" and kind.value == "int":
         ok, want = _is_int(expected), "a whole number"
